@@ -410,3 +410,38 @@ deliberately rejected rather than silently competing for one accelerator.
 Small neural networks and per-decision LP work may benefit more from CPU
 parallelism than from GPU offloading. Timing depends on concurrent load and
 worker count; use the same execution conditions for runtime claims.
+
+## Analysis update (v1.1.1)
+
+The EPSS archive header includes both model version and daily score timestamp.
+The version summary now groups by the model identifier alone and reports the
+number of dates and seeds. The new `information_capacity.csv` table pairs
+each lower-budget EPSS-visible policy with the corresponding higher-budget
+EPSS-hidden policy, holding the fixed mixed attacker and history condition
+constant. A positive difference favors the informed lower-budget defender.
+These are normalized model costs, not monetary values.
+
+Recompute just these two tables from previously completed daily results,
+without repeating the simulation or all bootstrap summaries:
+
+```bash
+python -m weis_blotto analyze --input results/validation/daily.csv --output results/validation/analysis --samples 2000 --block 14 --additions-only
+```
+
+Full analysis also generates these tables and now reports bootstrap progress.
+
+Two optional **validation-only** follow-ups use the same 2025 training and
+Jan–Apr 2026 validation split as `two_years.json`:
+
+- `validation_followup.json`: at equal budgets, compare 1 vs 10 training
+  interactions per day and additional defensive policies against both the
+  fixed mixed attacker and the same frozen reference DQN attacker.
+- `validation_discount.json`: change the daily discount to 0.5 while
+  retaining the fixed mixed opponent; compare with the 0.9 daily-discount
+  results in the corresponding follow-up cells. Retain all comparisons,
+  even where the simpler baselines prevail. Only the DQN has a nonzero
+  discount; neural bandit and classical baselines are controls.
+
+Use new output directories for new configuration/code hashes. These
+follow-ups are exploratory validation, not held-out test results. Freeze
+the final primary policies and contrasts before the first test replay.

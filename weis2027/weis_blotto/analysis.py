@@ -39,6 +39,71 @@ def interval(df, metric, samples, block, rng):
     return float(mat.mean()),float(np.quantile(out,.025)),float(np.quantile(out,.975)),n,m
 
 
+def model_versions(series):
+    """Extract the EPSS model identifier; archive headers also contain score dates."""
+    text=series.astype(str)
+    return text.str.extract(r"model_version:\s*([^,\s]+)",expand=False).fillna(text)
+
+
+def write_version_summary(df,output):
+    # Model ID is distinct from the daily archive timestamp.
+    temp=df.assign(model=model_versions(df.model))
+    strata=KEYS+["regime","match","model"]
+    agg={metric:(metric,"mean") for metric in METRICS}
+    agg.update(days=("date","nunique"),seeds=("seed","nunique"))
+    temp.groupby(strata).agg(**agg).reset_index().to_csv(output/"epss_versions.csv",index=False)
+
+
+def information_capacity(df,output,samples,block):
+    """Paired value of EPSS relative to additional capacity.
+
+    Compare higher budget WITHOUT EPSS to lower budget WITH EPSS, at the
+    same history condition and against the fixed mixed attacker. Positive
+    differences mean the informed lower-budget policy has lower cost.
+    """
+    rng=np.random.default_rng(2028)
+    rows=[]
+    nonbudget=[c for c in KEYS if c!="budget_d"]
+    for group,part in df[df.match.str.startswith("mixed/")].groupby(nonbudget+["match"],sort=True):
+        base=dict(zip(nonbudget+["match"],group))
+        for hidden,visible,history in [("R2","R0",False),("R4","R3",True)]:
+            levels=sorted(part.budget_d.unique())
+            for j,low in enumerate(levels):
+                for high in levels[j+1:]:
+                    left=part[(part.budget_d==high)&(part.regime==hidden)]
+                    right=part[(part.budget_d==low)&(part.regime==visible)]
+                    if left.empty or right.empty:
+                        continue
+                    a=left[["date","seed","defender_cost"]]
+                    b=right[["date","seed","defender_cost"]]
+                    joined=a.merge(b,on=["date","seed"],suffixes=("_no_epss","_epss"),validate="one_to_one")
+                    if len(joined)!=len(a) or len(joined)!=len(b):
+                        raise ValueError("Unmatched information/capacity observations")
+                    joined["delta"]=joined.defender_cost_no_epss-joined.defender_cost_epss
+                    mean,lo,hi,n,m=interval(joined,"delta",samples,block,rng)
+                    rows.append({**base,"history":history,"budget_informed":low,"budget_uninformed":high,
+                                 "informed_regime":visible,"uninformed_regime":hidden,
+                                 "informed_cost":float(joined.defender_cost_epss.mean()),
+                                 "uninformed_cost":float(joined.defender_cost_no_epss.mean()),
+                                 "difference":mean,"ci_low":lo,"ci_high":hi,"days":n,"seeds":m,
+                                 "bootstrap_block_days":block})
+    pd.DataFrame(rows).to_csv(output/"information_capacity.csv",index=False)
+
+
+def summarize_additions(src,output,samples=1000,block=14):
+    """Regenerate corrected version table and new paired capacity contrasts only."""
+    if samples<100 or block<1:
+        raise ValueError("Use >=100 bootstrap samples and positive block length")
+    df=pd.read_csv(src,dtype={"date":str})
+    output=Path(output)
+    output.mkdir(parents=True,exist_ok=True)
+    if df.duplicated(KEYS+["regime","match","date","seed"]).any():
+        raise ValueError("Duplicate daily observations")
+    write_version_summary(df,output)
+    information_capacity(df,output,samples,block)
+    print(f"Additional analysis saved in {output}",flush=True)
+
+
 def summarize(src, output, samples=1000, block=14):
     if samples<100 or block<1:
         raise ValueError("Use >=100 bootstrap samples and positive block length")
@@ -49,12 +114,16 @@ def summarize(src, output, samples=1000, block=14):
     if df.duplicated(KEYS+["regime","match","date","seed"]).any():
         raise ValueError("Duplicate daily observations")
     summary=[]
-    for group,part in df.groupby(KEYS+["regime","match"],sort=True):
+    grouped=df.groupby(KEYS+["regime","match"],sort=True)
+    total=grouped.ngroups
+    for index,(group,part) in enumerate(grouped,1):
         base=dict(zip(KEYS+["regime","match"],group))
         for metric in METRICS:
             mean,lo,hi,n,m=interval(part,metric,samples,block,rng)
             summary.append({**base,"metric":metric,"mean":mean,"ci_low":lo,"ci_high":hi,
                             "days":n,"seeds":m,"bootstrap_block_days":block})
+        if index%24==0 or index==total:
+            print(f"Bootstrap summaries: {index}/{total} policy configurations",flush=True)
     summary=pd.DataFrame(summary)
     summary.to_csv(output/"summary.csv",index=False)
 
@@ -62,7 +131,7 @@ def summarize(src, output, samples=1000, block=14):
     temp=df.assign(month=df.date.str[:7])
     strata=KEYS+["regime","match"]
     temp.groupby(strata+["month"])[METRICS].mean().reset_index().to_csv(output/"monthly.csv",index=False)
-    temp.groupby(strata+["model"])[METRICS].mean().reset_index().to_csv(output/"epss_versions.csv",index=False)
+    write_version_summary(df,output)
     actions=[c for c in df.columns if c.startswith(("a_","d_"))]
     df.groupby(strata)[actions].mean().reset_index().to_csv(output/"action_frequencies.csv",index=False)
 
@@ -91,7 +160,10 @@ def summarize(src, output, samples=1000, block=14):
             ("oracle/dqn","oracle/oracle"),("local_lp/local_lp","oracle/oracle"),
             ("mixed/dqn","mixed/neural"),("mixed/dqn","mixed/linear"),
             ("mixed/dqn","mixed/bandit"),("mixed/dqn","mixed/proportional"),
-            ("mixed/dqn","mixed/local_lp")]:
+            ("mixed/dqn","mixed/local_lp"),
+            ("ref_dqn/dqn","ref_dqn/neural"),("ref_dqn/dqn","ref_dqn/linear"),
+            ("ref_dqn/dqn","ref_dqn/bandit"),("ref_dqn/dqn","ref_dqn/proportional"),
+            ("ref_dqn/dqn","ref_dqn/local_lp")]:
             for metric in ("gross_loss","defender_cost","attacker_net","defender_net","stage_exploitability"):
                 pair(by(left),by(right),metric,base,contrasts,f"{left} minus {right}")
 
@@ -99,8 +171,9 @@ def summarize(src, output, samples=1000, block=14):
     # R0/R2: EPSS, no observed history; R3/R4: EPSS, observed history.
     for group,part in df.groupby(KEYS+["match"],sort=True):
         base=dict(zip(KEYS+["match"],group))
-        if base["match"] not in ("mixed/dqn","ref_dqn/dqn","mixed/neural","mixed/local_lp",
-                                  "mixed/bandit","mixed/proportional","mixed/linear"):
+        attacker,defender=base["match"].split("/")
+        if attacker not in ("mixed","ref_dqn") or defender not in (
+                "dqn","neural","local_lp","bandit","proportional","linear"):
             continue
         by=lambda regime: part[part.regime==regime]
         for less,more,label in [
@@ -131,6 +204,7 @@ def summarize(src, output, samples=1000, block=14):
     pd.DataFrame(contrasts).to_csv(output/"cross_policy.csv",index=False)
     pd.DataFrame(info).to_csv(output/"information_value.csv",index=False)
     pd.DataFrame(budget).to_csv(output/"budget_value.csv",index=False)
+    information_capacity(df,output,samples,block)
     plot(summary,df,output)
     print(f"Analysis saved in {output}",flush=True)
 

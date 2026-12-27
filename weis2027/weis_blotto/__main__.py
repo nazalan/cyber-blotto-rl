@@ -27,6 +27,7 @@ def main():
     p=cmd.add_parser("analyze",help="Paired block-bootstrap tables and figures")
     p.add_argument("--input",required=True); p.add_argument("--output",required=True)
     p.add_argument("--samples",type=int,default=1000); p.add_argument("--block",type=int,default=14)
+    p.add_argument("--additions-only",action="store_true",help="Only corrected EPSS version and information/capacity tables")
     args=parser.parse_args()
     if args.command=="prepare":
         data.prepare(args.start,args.end,args.output,args.cache,window=args.window,
@@ -40,8 +41,9 @@ def main():
         from .experiment import run
         run(args.data,args.config,args.output,args.phase,args.allow_gaps,args.allow_legacy,args.workers)
     elif args.command=="analyze":
-        from .analysis import summarize
-        summarize(args.input,args.output,args.samples,args.block)
+        from .analysis import summarize, summarize_additions
+        fn=summarize_additions if args.additions_only else summarize
+        fn(args.input,args.output,args.samples,args.block)
 
 
 if __name__=="__main__":

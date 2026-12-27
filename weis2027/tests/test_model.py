@@ -126,3 +126,31 @@ def test_group_keys_unique():
     task=(5,[10,10],.1,[0.,.05],1,7)
     keys=_task_keys(task,DEFAULT)
     assert len(set(keys))==len(DEFAULT["regimes"])
+
+
+def test_model_versions_ignore_archive_dates():
+    from weis_blotto.analysis import model_versions
+    headers=pd.Series(["#model_version:v2025.03.14,score_date:2025-04-01T12:00:00Z",
+                       "#model_version:v2025.03.14,score_date:2025-04-02T12:00:00Z",
+                       "#model_version:v2026.06.15,score_date:2026-06-15T12:00:00Z",
+                       "synthetic"])
+    assert model_versions(headers).tolist()==["v2025.03.14","v2025.03.14","v2026.06.15","synthetic"]
+
+
+def test_paired_information_capacity(tmp_path):
+    from weis_blotto.analysis import information_capacity
+    rows=[]
+    for date in ("2026-01-01","2026-01-02","2026-01-03"):
+        for seed in (1,2):
+            for budget,regime,cost in ((15,"R0",.3),(25,"R2",.45)):
+                rows.append(dict(n_fields=10,budget_a=20,budget_d=budget,failure=.1,
+                  switch_a=0,switch_d=.05,train_interactions=10,eval_interactions=1,
+                  phase="validation",match="mixed/dqn",regime=regime,
+                  seed=seed,date=date,defender_cost=cost))
+    information_capacity(pd.DataFrame(rows),tmp_path,100,2)
+    result=pd.read_csv(tmp_path/"information_capacity.csv")
+    assert len(result)==1
+    assert np.isclose(result.difference.iloc[0],.15)
+    assert np.isclose(result.ci_low.iloc[0],.15)
+    assert result.budget_informed.iloc[0]==15
+    assert result.budget_uninformed.iloc[0]==25
