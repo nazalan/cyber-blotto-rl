@@ -1,0 +1,12 @@
+{
+  "n_fields": [10],
+  "budgets": [[20,20]],
+  "regimes": ["R0","R2","R3","R4"],
+  "failure": [0.1],
+  "switching": [[0,0.05]],
+  "train_interactions": [1,5,20],
+  "eval_interactions": 1,
+  "seeds": [1,2,3,4,5],
+  "matches": ["mixed/dqn","mixed/neural","mixed/bandit","mixed/linear","mixed/proportional","mixed/local_lp"],
+  "save_models": false
+}
