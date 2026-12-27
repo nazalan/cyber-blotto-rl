@@ -93,3 +93,36 @@ def test_small_training_and_cross_play():
         assert np.isclose(row["defender_retained"]+row["gross_loss"],1)
     oracle=evaluate("oracle/oracle",{},ds[8:],REGIMES["R0"],(10,10),.1,(0.,.05),1,7,cfg)
     assert max(x["stage_exploitability"] for x in oracle)<1e-6
+
+
+def test_parallel_matches_sequential(tmp_path):
+    import json
+    from weis_blotto.data import synthetic
+    from weis_blotto.experiment import run
+
+    source=tmp_path/"fixture.csv"
+    synthetic(source,days=15,seed=11)
+    config=tmp_path/"tiny.json"
+    config.write_text(json.dumps({
+        "n_fields":[3],"budgets":[[5,5]],"regimes":["R0","R2"],
+        "train_interactions":[1],"seeds":[1,2],"batch":2,"width":8,
+        "learn_every":1,"target_sync":2,"save_models":False,
+        "matches":["mixed/dqn","ref_dqn/dqn","oracle/oracle"]
+    }))
+    seq=tmp_path/"sequential"; parallel=tmp_path/"parallel"
+    run(source,config,seq,"test",workers=1)
+    run(source,config,parallel,"test",workers=2)
+    a=pd.read_csv(seq/"daily.csv").drop(columns=["policy_ms"])
+    b=pd.read_csv(parallel/"daily.csv").drop(columns=["policy_ms"])
+    pd.testing.assert_frame_equal(a,b,check_exact=False,rtol=1e-7,atol=1e-9)
+    # A worker-count change must not invalidate an otherwise identical run.
+    run(source,config,parallel,"test",workers=1)
+    c=pd.read_csv(parallel/"daily.csv").drop(columns=["policy_ms"])
+    pd.testing.assert_frame_equal(b,c)
+
+
+def test_group_keys_unique():
+    from weis_blotto.experiment import _task_keys
+    task=(5,[10,10],.1,[0.,.05],1,7)
+    keys=_task_keys(task,DEFAULT)
+    assert len(set(keys))==len(DEFAULT["regimes"])

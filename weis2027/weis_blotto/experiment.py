@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import multiprocessing as mp
+import os
 import json
 import time
 import platform
@@ -11,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+from filelock import FileLock, Timeout
 
 from . import __version__
 from .data import read_data, sha256
@@ -54,6 +57,11 @@ def load_config(path):
         raise ValueError("train_reward must be expected or realized")
     if any(r not in REGIMES for r in cfg["regimes"]):
         raise ValueError("Unknown regime")
+    # Unique grid entries prevent two workers from writing the same case.
+    for key in ("n_fields","budgets","regimes","failure","switching","train_interactions","seeds","matches"):
+        values=cfg[key]
+        if not values or len({json.dumps(x,sort_keys=True) for x in values})!=len(values):
+            raise ValueError(f"{key} must contain nonempty unique values")
     for match in cfg["matches"]:
         a,d=match.split("/")
         if a not in LEARNERS+FIXED+("ref_dqn",) or d not in LEARNERS+FIXED:
@@ -203,13 +211,126 @@ def case_key(case,regime,seed):
     return hashlib.sha256(raw).hexdigest()[:20]
 
 
-def run(data, config, output, phase, allow_gaps=False, allow_legacy=False):
-    cfg=load_config(config)
+# Initialized once per subprocess. Only immutable experiment input is shared;
+# each worker constructs its own agents and history, using explicit RNG seeds.
+_WORKER_CONTEXT=None
+
+
+def _configure_worker(cfg):
     torch.set_num_threads(1)
     if cfg["device"]=="cpu":
         torch.use_deterministic_algorithms(True)
-    output=Path(output)
+
+
+def _init_worker(context):
+    global _WORKER_CONTEXT
+    _WORKER_CONTEXT=context
+    _configure_worker(context["cfg"])
+
+
+def _atomic_json(path, value):
+    tmp=path.with_suffix(path.suffix+".tmp")
+    tmp.write_text(json.dumps(value,indent=2),encoding="utf-8")
+    tmp.replace(path)
+
+
+def _run_group(task, context):
+    """One budget/parameter/seed group, keeping all regimes together.
+
+    Grouping ensures the R0 reference attacker is trained only once and
+    shared across the appropriate matched information regimes.
+    """
+    cfg=context["cfg"]
+    phase=context["phase"]
+    output=context["output"]
+    n,budgets,failure,switching,repeats,seed=task
+    train,eval_days=context["splits"][n]
+    case=dict(zip(CASE_COLUMNS,[n,*budgets,failure,*switching,repeats]))
+    reference=None
+    completed=0
+    for regime_name in cfg["regimes"]:
+        regime=REGIMES[regime_name]
+        key=case_key(case,regime_name,seed)
+        path=output/"cases"/f"{key}.csv"
+        if path.exists():
+            continue
+        t_case=time.perf_counter()
+        matches=[m for m in cfg["matches"] if not m.startswith("ref_dqn/") or
+                 (regime[0]==1 and regime[2]==0)]
+        if not matches:
+            raise ValueError(f"No valid policy matches in {regime_name}")
+        required={(r,k) for m in matches for r,k in enumerate(m.split("/")) if k in LEARNERS}
+        agents={}
+        times={}
+        for role,kind in sorted(required):
+            t0=time.perf_counter()
+            agents[(role,kind)]=train_agent(kind,role,train,regime,budgets,failure,switching,repeats,seed,cfg)
+            times[f"{role}_{kind}"]=time.perf_counter()-t0
+        if any(m.startswith("ref_dqn/") for m in matches):
+            if reference is None:
+                t0=time.perf_counter()
+                reference=train_agent("dqn",0,train,REGIMES["R0"],budgets,failure,switching,repeats,seed,cfg)
+                times["0_ref_dqn"]=time.perf_counter()-t0
+            agents[(0,"ref_dqn")]=reference
+        if cfg["save_models"]:
+            model_dir=output/"models"
+            model_dir.mkdir(exist_ok=True)
+            model_path=model_dir/f"{key}.pt"
+            model_tmp=model_path.with_suffix(".pt.tmp")
+            torch.save({f"{r}_{k}":a.checkpoint() for (r,k),a in agents.items()},model_tmp)
+            model_tmp.replace(model_path)
+        rows=[]
+        for match in matches:
+            evaluated=evaluate(match,agents,eval_days,regime,budgets,failure,switching,
+                               cfg["eval_interactions"],seed,cfg)
+            for row in evaluated:
+                rows.append({**case,"regime":regime_name,"seed":seed,"match":match,
+                             "phase":phase,"eval_interactions":cfg["eval_interactions"],**row})
+        # The CSV is the completion marker. Publish checkpoint and timing first.
+        tmp=path.with_suffix(".csv.tmp")
+        pd.DataFrame(rows).to_csv(tmp,index=False)
+        times["case_wall_seconds"]=time.perf_counter()-t_case
+        _atomic_json(output/"cases"/f"{key}.timing.json",times)
+        tmp.replace(path)
+        completed+=1
+        print(f"[PID {os.getpid()}] {regime_name}, seed={seed}, {case}; "
+              f"{times['case_wall_seconds']:.1f}s",flush=True)
+    return completed
+
+
+def _worker_task(task):
+    return _run_group(task,_WORKER_CONTEXT)
+
+
+def _task_keys(task,cfg):
+    n,budgets,failure,switching,repeats,seed=task
+    case=dict(zip(CASE_COLUMNS,[n,*budgets,failure,*switching,repeats]))
+    return [case_key(case,regime,seed) for regime in cfg["regimes"]]
+
+
+def run(data, config, output, phase, allow_gaps=False, allow_legacy=False, workers=1):
+    if workers<1:
+        raise ValueError("--workers must be at least one")
+    cfg=load_config(config)
+    if workers>1 and cfg["device"]!="cpu":
+        raise ValueError("Multiple workers currently require CPU. Use --workers 1 for GPU.")
+    # Bound native math thread pools before spawning fresh interpreters.
+    # This prevents 4 Python workers each consuming all BLAS threads.
+    for name in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS",
+                 "NUMEXPR_NUM_THREADS","VECLIB_MAXIMUM_THREADS","BLIS_NUM_THREADS"):
+        os.environ[name]="1"
+    output=Path(output).resolve()
     output.mkdir(parents=True,exist_ok=True)
+    lock=FileLock(str(output/".run.lock"),timeout=0)
+    try:
+        with lock:
+            _run_locked(data,cfg,output,phase,allow_gaps,allow_legacy,workers)
+    except Timeout as exc:
+        raise RuntimeError(f"Another run is using {output}; choose another output directory you own.") from exc
+
+
+def _run_locked(data,cfg,output,phase,allow_gaps,allow_legacy,workers):
+    _configure_worker(cfg)
     data_df=read_data(data)
     if data_df.source.astype(str).str.startswith("legacy").any() and not allow_legacy:
         raise ValueError("Legacy roster may reveal hidden information. Use --allow-legacy for diagnostics only.")
@@ -223,65 +344,67 @@ def run(data, config, output, phase, allow_gaps=False, allow_legacy=False):
     manifest_path=output/"manifest.json"
     if manifest_path.exists() and json.loads(manifest_path.read_text())!=manifest:
         raise ValueError("Output directory belongs to a different configuration/dataset/phase")
-    manifest_path.write_text(json.dumps(manifest,indent=2),encoding="utf-8")
+    _atomic_json(manifest_path,manifest)
     (output/"cases").mkdir(exist_ok=True)
     splits={}
     for n in cfg["n_fields"]:
         days,skipped=days_from_data(data_df,n,allow_gaps)
         train,val,test=split_days(days,cfg)
-        splits[n]=(train,val,test)
-        (output/f"split_n{n}.json").write_text(json.dumps({
+        splits[n]=(train,val if phase=="validation" else test)
+        _atomic_json(output/f"split_n{n}.json",{
             "train":[str(d.date.date()) for d in train],"validation":[str(d.date.date()) for d in val],
-            "test":[str(d.date.date()) for d in test],"skipped":skipped},indent=2))
-    total=(len(cfg["n_fields"])*len(cfg["budgets"])*len(cfg["failure"])*len(cfg["switching"])
-           *len(cfg["train_interactions"])*len(cfg["seeds"])*len(cfg["regimes"]))
-    done=0
-    for n,budgets,failure,switching,repeats,seed in itertools.product(
-            cfg["n_fields"],cfg["budgets"],cfg["failure"],cfg["switching"],cfg["train_interactions"],cfg["seeds"]):
-        train,val,test=splits[n]
-        eval_days=val if phase=="validation" else test
-        case=dict(zip(CASE_COLUMNS,[n,*budgets,failure,*switching,repeats]))
-        reference=None
-        for regime_name in cfg["regimes"]:
-            regime=REGIMES[regime_name]
-            key=case_key(case,regime_name,seed)
-            path=output/"cases"/f"{key}.csv"
-            done+=1
-            if path.exists():
-                print(f"[{done}/{total}] already complete: {key}",flush=True)
-                continue
-            matches=[m for m in cfg["matches"] if not m.startswith("ref_dqn/") or
-                     (regime[0]==1 and regime[2]==0)]
-            required={(r,k) for m in matches for r,k in enumerate(m.split("/")) if k in LEARNERS}
-            agents={}
-            times={}
-            for role,kind in sorted(required):
-                t0=time.perf_counter()
-                agents[(role,kind)]=train_agent(kind,role,train,regime,budgets,failure,switching,repeats,seed,cfg)
-                times[f"{role}_{kind}"]=time.perf_counter()-t0
-            if any(m.startswith("ref_dqn/") for m in matches):
-                if reference is None:
-                    # Same R0 attacker checkpoint used across defender information conditions.
-                    reference=train_agent("dqn",0,train,REGIMES["R0"],budgets,failure,switching,repeats,seed,cfg)
-                agents[(0,"ref_dqn")]=reference
-            if cfg["save_models"]:
-                model_dir=output/"models"
-                model_dir.mkdir(exist_ok=True)
-                torch.save({f"{r}_{k}":a.checkpoint() for (r,k),a in agents.items()},model_dir/f"{key}.pt")
-            rows=[]
-            for match in matches:
-                evaluated=evaluate(match,agents,eval_days,regime,budgets,failure,switching,
-                                   cfg["eval_interactions"],seed,cfg)
-                for row in evaluated:
-                    rows.append({**case,"regime":regime_name,"seed":seed,"match":match,
-                                 "phase":phase,"eval_interactions":cfg["eval_interactions"],**row})
-            tmp=path.with_suffix(".tmp")
-            pd.DataFrame(rows).to_csv(tmp,index=False)
-            tmp.replace(path)
-            (output/"cases"/f"{key}.timing.json").write_text(json.dumps(times,indent=2))
-            print(f"[{done}/{total}] {regime_name}, seed={seed}, {case}",flush=True)
-    files=sorted((output/"cases").glob("*.csv"))
-    if not files:
-        raise RuntimeError("No experiment results")
-    pd.concat((pd.read_csv(p) for p in files),ignore_index=True).to_csv(output/"daily.csv",index=False)
-    print(f"Results: {output/'daily.csv'}",flush=True)
+            "test":[str(d.date.date()) for d in test],"skipped":skipped})
+    tasks=list(itertools.product(cfg["n_fields"],cfg["budgets"],cfg["failure"],
+                                 cfg["switching"],cfg["train_interactions"],cfg["seeds"]))
+    expected=[key for task in tasks for key in _task_keys(task,cfg)]
+    if len(set(expected))!=len(expected):
+        raise ValueError("Duplicate case keys")
+    missing=[task for task in tasks if any(not (output/"cases"/f"{k}.csv").exists()
+                                         for k in _task_keys(task,cfg))]
+    total=len(expected)
+    initial=sum((output/"cases"/f"{k}.csv").exists() for k in expected)
+    effective=min(workers,max(1,len(missing)))
+    t_start=time.perf_counter()
+    # Worker count is an execution choice, not a scientific treatment:
+    # allow changes on resume, but preserve an append-only execution log.
+    with (output/"execution.jsonl").open("a",encoding="utf-8") as f:
+        f.write(json.dumps({"started_utc":pd.Timestamp.now(tz="UTC").isoformat(),
+                            "requested_workers":workers,"effective_workers":effective,
+                            "platform":platform.platform(),"initial_cases":initial,
+                            "total_cases":total})+"\n")
+    print(f"{initial}/{total} cases completed; {len(missing)} groups pending; "
+          f"{effective} worker(s)",flush=True)
+    context={"cfg":cfg,"phase":phase,"output":output,"splits":splits}
+    done=initial
+
+    def progress(count):
+        nonlocal done
+        done+=count
+        elapsed=time.perf_counter()-t_start
+        # A rough ETA based on this invocation's completed cases, not cached cases.
+        rate=(done-initial)/max(elapsed,1e-6)
+        eta=(total-done)/rate/60 if rate>0 else float("inf")
+        print(f"[{done}/{total}] elapsed {elapsed/60:.1f} min; "
+              f"estimated remaining {eta:.1f} min",flush=True)
+
+    try:
+        if effective==1:
+            for task in missing:
+                progress(_run_group(task,context))
+        else:
+            # Spawn avoids inheriting initialized PyTorch thread pools from
+            # the parent and is portable across Linux and Windows.
+            with mp.get_context("spawn").Pool(effective,initializer=_init_worker,
+                                              initargs=(context,)) as pool:
+                for count in pool.imap_unordered(_worker_task,missing,chunksize=1):
+                    progress(count)
+    except KeyboardInterrupt:
+        print("Interrupted. Completed case files are safe; rerun the same command to resume.",flush=True)
+        raise
+    files=[output/"cases"/f"{key}.csv" for key in sorted(expected)]
+    if not files or not all(p.exists() for p in files):
+        raise RuntimeError("Experiment is incomplete; rerun to resume")
+    daily_tmp=output/"daily.csv.tmp"
+    pd.concat((pd.read_csv(p) for p in files),ignore_index=True).to_csv(daily_tmp,index=False)
+    daily_tmp.replace(output/"daily.csv")
+    print(f"Results: {output/'daily.csv'}; total elapsed {(time.perf_counter()-t_start)/60:.1f} min",flush=True)

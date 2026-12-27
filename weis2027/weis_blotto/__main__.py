@@ -23,6 +23,7 @@ def main():
     p.add_argument("--data",required=True); p.add_argument("--config",required=True)
     p.add_argument("--output",required=True); p.add_argument("--phase",choices=["validation","test"],required=True)
     p.add_argument("--allow-gaps",action="store_true"); p.add_argument("--allow-legacy",action="store_true")
+    p.add_argument("--workers",type=int,default=1,help="Parallel CPU processes; default 1")
     p=cmd.add_parser("analyze",help="Paired block-bootstrap tables and figures")
     p.add_argument("--input",required=True); p.add_argument("--output",required=True)
     p.add_argument("--samples",type=int,default=1000); p.add_argument("--block",type=int,default=14)
@@ -37,7 +38,7 @@ def main():
         data.synthetic(args.output,args.days,args.seed)
     elif args.command=="run":
         from .experiment import run
-        run(args.data,args.config,args.output,args.phase,args.allow_gaps,args.allow_legacy)
+        run(args.data,args.config,args.output,args.phase,args.allow_gaps,args.allow_legacy,args.workers)
     elif args.command=="analyze":
         from .analysis import summarize
         summarize(args.input,args.output,args.samples,args.block)

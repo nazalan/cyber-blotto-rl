@@ -379,3 +379,34 @@ in the real world or the full dynamic game.
    trade-off and a credible matched evaluation.
 8. Treat the field risk index, fixed budgets, ties, failure model, public
    roster, and heuristic restriction as assumptions, not operational facts.
+
+## Parallel CPU execution (v1.1)
+
+Pass `--workers N` to the run subcommand. Each process runs an independent
+parameter/seed group and evaluates all information regimes in that group
+together, preserving the shared reference-attacker checkpoint. No worker
+writes another worker's case. A single-process default is retained; start
+with four workers on an eight-core shared Linux server and follow applicable
+resource limits.
+
+```bash
+python -m weis_blotto run --data data/2025_2026.csv --config configs/two_years.json --phase validation --output results/two_year_validation --workers 4
+python -m weis_blotto run --data data/2025_2026.csv --config configs/two_years.json --phase test --output results/two_year_test --workers 4
+```
+
+Per-case wall time and group-level progress/estimated remaining time are
+printed. Native math thread pools are limited to one thread per process.
+The multiprocessing implementation uses spawn. The worker count is not
+a scientific treatment: it can be changed when resuming the same output,
+and is separately recorded in `execution.jsonl`. A directory lock prevents
+two simultaneous runs from writing the same result directory. On an
+interrupt, complete case CSVs remain intact; repeat the command to resume.
+Partially written files are replaced on retry. Do not mix outputs from
+different versions of the code; use a new result directory if the scientific
+manifest differs.
+
+Use a single worker for a CUDA configuration. Multiple CUDA processes are
+deliberately rejected rather than silently competing for one accelerator.
+Small neural networks and per-decision LP work may benefit more from CPU
+parallelism than from GPU offloading. Timing depends on concurrent load and
+worker count; use the same execution conditions for runtime claims.
