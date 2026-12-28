@@ -445,3 +445,57 @@ Jan–Apr 2026 validation split as `two_years.json`:
 Use new output directories for new configuration/code hashes. These
 follow-ups are exploratory validation, not held-out test results. Freeze
 the final primary policies and contrasts before the first test replay.
+
+## External outcome audit and evaluation (v1.2.0)
+
+This extension leaves the original EPSS-weighted training objective and frozen
+policy decisions unchanged. An opt-in flag, `save_field_exposure`, records the
+conditional expected simulated loss probability per pseudonymous field. The
+separate offline evaluator joins those probabilities to future CISA KEV
+listings, never providing the labels to the training/evaluation policy.
+
+Use the original data file and NVD cache (verified against its preparation
+manifest). Download and preserve the official KEV catalog snapshot:
+
+```bash
+mkdir -p cache/kev
+curl -fL --retry 3 https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -o cache/kev/known_exploited_vulnerabilities.json
+```
+
+On validation only:
+
+```bash
+python -m weis_blotto.kev prepare --data data/2025_2026.csv --cache cache --catalog cache/kev/known_exploited_vulnerabilities.json --config configs/validation_kev.json --phase validation --horizon 30 --output results/kev_validation_labels
+python -u -m weis_blotto run --data data/2025_2026.csv --config configs/validation_kev.json --phase validation --output results/validation_kev --workers 4
+python -u -m weis_blotto.kev score --run results/validation_kev --labels results/kev_validation_labels --output results/validation_kev/external --samples 2000 --block 30
+```
+
+First inspect `coverage.json`. The external endpoint is the fractional vendor
+count of CVEs in the original previous-30-day publication window that are
+listed in KEV on the decision date or over the following 29 days. Only
+full-horizon dates within the specified phase are labeled (the 2026 validation
+decision cohort ends April 1 to keep outcomes no later than April 30).
+The same fixed public roster and original hashed vendors are retained.
+
+The KEV score is the ratio of summed expected exposure-weighted event mass
+to summed event mass over calendar dates and seeds, not the unweighted
+average of daily normalized KEV scores. Zero-event dates contribute zero
+denominator and numerator, and remain in the paired calendar bootstrap.
+Undefined scores/intervals are recorded as missing; report coverage and
+valid bootstrap counts. Overlapping future horizons can repeatedly count
+the same CVE. Thus distinct CVE counts, not daily rows or seeds, indicate
+the number of underlying vulnerability identities (not necessarily independent events). The block
+bootstrap is conditional on the observed calendar and does not establish
+independent real-world exploitation events. Sparse KEV evidence is exploratory.
+KEV listing date is not exploitation date, and unlisted CVEs are not known
+negatives; retrospective NVD metadata and catalog revisions remain caveats.
+No monetary loss or realized attack prevention is measured.
+
+The `cvss` metric is a secondary severity-only exposure control, not an
+independent observed outcome. `external_contrasts.csv` reports equal-budget
+information contrasts as well as 20 vs 35 capacity contrasts, with positive
+differences favoring EPSS visibility. It does not add switching costs to KEV
+or CVSS exposure, since their units cannot be identified with the original
+normalized utility. Use separate new output directories after the version
+change. Do not use the test phase until the primary hypotheses and
+configuration are frozen.

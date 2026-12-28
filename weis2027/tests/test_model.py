@@ -154,3 +154,108 @@ def test_paired_information_capacity(tmp_path):
     assert np.isclose(result.ci_low.iloc[0],.15)
     assert result.budget_informed.iloc[0]==15
     assert result.budget_uninformed.iloc[0]==25
+
+
+def test_field_exposure_reconstructs_expected_loss():
+    import json
+    ds = [day(date=t) for t in pd.date_range("2025-01-01", periods=3)]
+    cfg = {**DEFAULT, "save_field_exposure": True}
+    a = evaluate("mixed/proportional",{},ds,REGIMES["R0"],(10,10),.1,(0.,.05),2,7,cfg)
+    b = evaluate("mixed/proportional",{},ds,REGIMES["R0"],(10,10),.1,(0.,.05),2,7,DEFAULT)
+    for d, rich, plain in zip(ds,a,b):
+        exposure = json.loads(rich["field_exposure"])
+        assert set(exposure)==set(d.fields)
+        assert np.isclose(sum(exposure[f]*w for f,w in zip(d.fields,d.weights)),rich["gross_loss"])
+        assert "field_exposure" not in plain
+        for key in ("gross_loss","defender_cost","realized_loss","defender_turnover"):
+            assert np.isclose(rich[key],plain[key])
+
+
+def test_kev_time_boundary_and_fractional_mass(tmp_path):
+    import hashlib
+    import json
+    from weis_blotto.data import write_data, sha256
+    from weis_blotto.kev import prepare
+
+    cache = tmp_path/"cache"/"nvd"
+    cache.mkdir(parents=True)
+    file = cache/"fixture.json"
+    cve = {
+        "id":"CVE-2025-99999", "published":"2025-12-31T12:00:00",
+        "lastModified":"2026-01-02T00:00:00", "vulnStatus":"Analyzed",
+        "metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":8}}]},
+        "configurations":[{"nodes":[{"cpeMatch":[
+            {"criteria":f"cpe:2.3:a:{v}:product:*:*:*:*:*:*:*:*","vulnerable":True}
+            for v in ("vendor_a","vendor_b")]}]}]
+    }
+    file.write_text(json.dumps({"vulnerabilities":[{"cve":cve}]}))
+    data = tmp_path/"data.csv"
+    rows = []
+    for t in pd.date_range("2025-12-30","2026-01-06"):
+        for v in ("vendor_a","vendor_b"):
+            rows.append((str(t.date()),hashlib.sha256(v.encode()).hexdigest()[:20],
+                         1,.4,.2,1.,"fixture","nvd_retrospective"))
+    write_data(rows,data,{"window":30,"nvd_cache_files":{file.name:sha256(file)}})
+    cfg = tmp_path/"cfg.json"
+    cfg.write_text(json.dumps({"n_fields":[2],"train_end":"2025-12-31","validation_end":"2026-01-05"}))
+    kev = tmp_path/"kev.json"
+    kev.write_text(json.dumps({"catalogVersion":"fixture","dateReleased":"2026-01-06T00:00:00Z",
+                    "count":2,"vulnerabilities":[{"cveID":cve["id"],"dateAdded":"2026-01-03"},
+                       {"cveID":"CVE-2026-99999","dateAdded":"2026-01-06"}]}))
+    output = tmp_path/"labels"
+    prepare(data,cache.parent,kev,cfg,"validation",output,2)
+    result=pd.read_csv(output/"labels.csv")
+    assert result.groupby("date").kev_mass.sum().to_dict()=={
+        "2026-01-01":0.,"2026-01-02":1.,"2026-01-03":1.,"2026-01-04":0.}
+    coverage=json.loads((output/"coverage.json").read_text())
+    assert coverage["catalog_additions_in_period"]==1
+    assert coverage["coverage"]["2"]["distinct_kev_cves"]==1
+
+
+def test_external_ratio_keeps_zero_event_days():
+    from weis_blotto.kev import ratio_interval
+    frame = pd.DataFrame([{"date":date,"seed":seed,"mass":mass,"loss":mass*.3}
+                          for date,mass in [("2026-01-01",0.),("2026-01-02",2.),("2026-01-03",1.)]
+                          for seed in [1,2]])
+    result=ratio_interval(frame,"loss","mass",100,2,np.random.default_rng(1))
+    assert np.isclose(result["mean"],.3)
+    assert np.isclose(result["ci_low"],.3)
+    assert result["positive_days"]==2 and result["days"]==3
+    frame[["loss","mass"]]=0.
+    result=ratio_interval(frame,"loss","mass",100,2,np.random.default_rng(1))
+    assert np.isnan(result["mean"]) and result["valid_bootstrap"]==0
+
+
+def test_external_score_pairs_equal_and_cross_budget(tmp_path):
+    import json
+    from weis_blotto.data import sha256
+    from weis_blotto.kev import score
+    labels=tmp_path/"labels"; labels.mkdir()
+    run=tmp_path/"run"; run.mkdir()
+    date="2026-01-01"
+    pd.DataFrame([{"n_fields":2,"date":date,"field":"a","kev_mass":2.,"cvss_weight":.5},
+                  {"n_fields":2,"date":date,"field":"b","kev_mass":0.,"cvss_weight":.5}]).to_csv(labels/"labels.csv",index=False)
+    cfg={**DEFAULT,"n_fields":[2],"regimes":["R0","R2","R3","R4"],"budgets":[[20,20],[20,35]],
+         "seeds":[1,2],"matches":["mixed/dqn"],"save_field_exposure":True,
+         "train_end":"2025-12-31","validation_end":"2026-04-30","train_interactions":[1]}
+    common=dict(phase="validation",data_sha256="fixture",data_manifest_sha256="fixture")
+    (run/"manifest.json").write_text(json.dumps({**common,"config":cfg}))
+    (labels/"coverage.json").write_text(json.dumps({
+        **common,"start":date,"last_scored_day":date,"train_end":cfg["train_end"],
+        "validation_end":cfg["validation_end"],"n_fields":[2],"labels_sha256":sha256(labels/"labels.csv")}))
+    records=[]
+    for budget in (20,35):
+        for regime in cfg["regimes"]:
+            for seed in cfg["seeds"]:
+                a=.2 if regime in ("R0","R3") else .5
+                records.append(dict(n_fields=2,budget_a=20,budget_d=budget,failure=.1,switch_a=0.,
+                    switch_d=.05,train_interactions=1,phase="validation",eval_interactions=1,
+                    match="mixed/dqn",regime=regime,seed=seed,date=date,
+                    field_exposure=json.dumps({"a":a,"b":.9})))
+    pd.DataFrame(records).to_csv(run/"daily.csv",index=False)
+    out=tmp_path/"scored"
+    score(run,labels,out,100,1)
+    result=pd.read_csv(out/"external_contrasts.csv")
+    assert len(result)==12
+    np.testing.assert_allclose(result[result.metric=="kev"].difference,.3)
+    np.testing.assert_allclose(result[result.metric=="cvss"].difference,.15)

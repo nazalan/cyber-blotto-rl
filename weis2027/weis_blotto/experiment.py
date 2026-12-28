@@ -27,7 +27,7 @@ DEFAULT = dict(n_fields=[10], budgets=[[20,20]], regimes=["R0","R2","R3","R4"],
                train_fraction=.6, validation_fraction=.2, train_end=None, validation_end=None,
                train_reward="realized", width=64, lr=.001, alpha=.1, gamma=.9,
                epsilon_start=.5, epsilon_end=.05, replay=10000, batch=64,
-               target_sync=100, learn_every=4, device="cpu", save_models=True,
+               target_sync=100, learn_every=4, device="cpu", save_models=True, save_field_exposure=False,
                matches=["oracle/oracle","dqn/dqn","dqn/oracle","oracle/dqn",
                         "local_lp/local_lp","bandit/bandit","mixed/dqn","mixed/neural",
                         "mixed/linear","mixed/bandit","mixed/proportional","mixed/uniform",
@@ -155,6 +155,7 @@ def evaluate(match, agents, days, regime, budgets, failure, switching, repeats, 
     records=[]
     for day in days:
         daily=[]
+        exposures=[]
         for _ in range(repeats):
             views=[make_view(day,hist,r,regime,budgets,failure,switching) for r in (0,1)]
             pools=[candidates(v) for v in views]
@@ -175,6 +176,8 @@ def evaluate(match, agents, days, regime, budgets, failure, switching, repeats, 
             policy_ms=(time.perf_counter()-t0)*1000
             p,q=probs
             pair=p[:,None]*q[None,:]
+            if cfg.get("save_field_exposure", False):
+                exposures.append((1-failure)*np.einsum("ij,ijk->k",pair,won))
             loss=float(np.sum(pair*gross))
             ca,cd=float(p@costs[0]),float(q@costs[1])
             gap_a=float(np.max(M@q)-p@M@q)
@@ -202,6 +205,10 @@ def evaluate(match, agents, days, regime, budgets, failure, switching, repeats, 
                     row[f"{prefix}_{name}"]=float(prob)
             daily.append(row)
         means=pd.DataFrame(daily).mean().to_dict()
+        if exposures:
+            # Keep only pseudonymous field IDs and model-conditional expected loss.
+            # No external labels are read here or during training.
+            means["field_exposure"]=json.dumps(dict(zip(day.fields, np.mean(exposures,axis=0).tolist())),separators=(",",":"))
         records.append({"date":str(day.date.date()),"model":day.model,"source":day.source,**means})
     return records
 
