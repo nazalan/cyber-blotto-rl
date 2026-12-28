@@ -499,3 +499,13 @@ or CVSS exposure, since their units cannot be identified with the original
 normalized utility. Use separate new output directories after the version
 change. Do not use the test phase until the primary hypotheses and
 configuration are frozen.
+
+## Held-out evaluation protocol (v1.2.1)
+
+See [FINAL_PROTOCOL.md](FINAL_PROTOCOL.md) for the frozen test design and
+primary contrast. The held-out simulation still ends December 26. For
+the preserved KEV snapshot released December 23, use the new
+`--outcome-cutoff 2026-12-23` option so all 30-day outcome horizons end
+within the snapshot-supported period. This changes only the offline
+labeling cohort, not the policy training split, primary simulation, or
+original data. All test configurations are separate files/output folders.

@@ -49,7 +49,7 @@ def future_window(rows, day, publication_window, horizon):
     ]
 
 
-def prepare(data_path, cache, catalog_path, config_path, phase, output, horizon=30):
+def prepare(data_path, cache, catalog_path, config_path, phase, output, horizon=30, outcome_cutoff=None):
     if horizon < 1:
         raise ValueError("Positive outcome horizon required")
     data_path, output = Path(data_path), Path(output)
@@ -64,7 +64,10 @@ def prepare(data_path, cache, catalog_path, config_path, phase, output, horizon=
     if metadata.get("conservative_subset") or not data.source.eq("nvd_retrospective").all():
         raise ValueError("This audit expects the original retrospective NVD dataset")
     start = pd.Timestamp(cfg["train_end"] if phase == "validation" else cfg["validation_end"]) + pd.Timedelta(days=1)
-    end = pd.Timestamp(cfg["validation_end"]) if phase == "validation" else data.date.max()
+    phase_end = pd.Timestamp(cfg["validation_end"]) if phase == "validation" else data.date.max()
+    end = pd.Timestamp(outcome_cutoff).normalize() if outcome_cutoff else phase_end
+    if end > phase_end or end < start:
+        raise ValueError("Outcome cutoff must be within the selected phase")
     last = end - pd.Timedelta(days=horizon - 1)
     if start > last or data.date.min() > start or data.date.max() < end:
         raise ValueError("Insufficient full-horizon dates")
@@ -130,7 +133,7 @@ def prepare(data_path, cache, catalog_path, config_path, phase, output, horizon=
     label_file = output / "labels.csv"
     pd.DataFrame(labels,columns=["n_fields","date","field","kev_mass","cvss_weight"]).to_csv(label_file,index=False)
     report = dict(phase=phase, start=str(start.date()), last_scored_day=str(last.date()),
-                  outcome_cutoff=str(end.date()), horizon_days=horizon,
+                  phase_end=str(phase_end.date()), outcome_cutoff=str(end.date()), horizon_days=horizon,
                   publication_window=publication_window, train_end=cfg["train_end"],
                   validation_end=cfg["validation_end"], n_fields=cfg["n_fields"],
                   data_sha256=sha256(data_path), data_manifest_sha256=sha256(data_manifest),
@@ -291,6 +294,7 @@ def main():
         p.add_argument("--"+arg,required=True)
     p.add_argument("--phase",choices=["validation","test"],required=True)
     p.add_argument("--horizon",type=int,default=30)
+    p.add_argument("--outcome-cutoff",help="Earlier last observable KEV date within the phase (YYYY-MM-DD)")
     p = sub.add_parser("score")
     for arg in ("run","labels","output"):
         p.add_argument("--"+arg,required=True)
@@ -298,7 +302,7 @@ def main():
     p.add_argument("--block",type=int,default=30)
     args=parser.parse_args()
     if args.command=="prepare":
-        prepare(args.data,args.cache,args.catalog,args.config,args.phase,args.output,args.horizon)
+        prepare(args.data,args.cache,args.catalog,args.config,args.phase,args.output,args.horizon,args.outcome_cutoff)
     else:
         score(args.run,args.labels,args.output,args.samples,args.block)
 

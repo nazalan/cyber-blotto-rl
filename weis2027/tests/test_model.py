@@ -210,6 +210,19 @@ def test_kev_time_boundary_and_fractional_mass(tmp_path):
     coverage=json.loads((output/"coverage.json").read_text())
     assert coverage["catalog_additions_in_period"]==1
     assert coverage["coverage"]["2"]["distinct_kev_cves"]==1
+    # An earlier observed-outcome cutoff censors future decision horizons,
+    # without changing the train/validation/test data split.
+    early = tmp_path/"early"
+    prepare(data,cache.parent,kev,cfg,"validation",early,2,"2026-01-03")
+    early_labels = pd.read_csv(early/"labels.csv")
+    early_audit = json.loads((early/"coverage.json").read_text())
+    assert early_audit["phase_end"]=="2026-01-05"
+    assert early_audit["outcome_cutoff"]=="2026-01-03"
+    assert early_labels.groupby("date").kev_mass.sum().to_dict()=={
+        "2026-01-01":0.,"2026-01-02":1.}
+    import pytest
+    with pytest.raises(ValueError,match="within the selected phase"):
+        prepare(data,cache.parent,kev,cfg,"validation",tmp_path/"invalid",2,"2026-01-06")
 
 
 def test_external_ratio_keeps_zero_event_days():
