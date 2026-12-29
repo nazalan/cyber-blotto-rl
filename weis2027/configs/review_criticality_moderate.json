@@ -1,0 +1,65 @@
+{
+  "n_fields": [
+    10
+  ],
+  "budgets": [
+    [
+      20,
+      20
+    ],
+    [
+      20,
+      35
+    ]
+  ],
+  "regimes": [
+    "R0",
+    "R2"
+  ],
+  "failure": [
+    0.1
+  ],
+  "switching": [
+    [
+      0,
+      0.05
+    ]
+  ],
+  "train_interactions": [
+    1
+  ],
+  "eval_interactions": 1,
+  "train_end": "2025-12-31",
+  "validation_end": "2026-04-30",
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20
+  ],
+  "gamma": 0.5,
+  "save_models": false,
+  "save_field_exposure": false,
+  "matches": [
+    "mixed/dqn",
+    "mixed/bandit",
+    "mixed/proportional",
+    "mixed/local_lp"
+  ]
+}
