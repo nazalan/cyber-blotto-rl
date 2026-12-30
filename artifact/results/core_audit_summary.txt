@@ -1,0 +1,11 @@
+Rows: 537600 groups: 112 means: 448
+Maximum group mean absolute residual: 8.881784197001252e-16
+Maximum cost identity residual: 1.1449174941446927e-16
+Maximum risk identity residual: 3.552713678800501e-15
+Primary [mean, low, high]: [-0.01968761 -0.05637137  0.00659035]
+Max absolute residual across 28 contrasts: 9.71445146547012e-17
+Post hoc block-length sensitivities (10,000 draws each):
+7 [-0.01968761 -0.05251778  0.0084847 ]
+14 [-0.01968761 -0.05749989  0.00664379]
+30 [-0.01968761 -0.06385382  0.00233151]
+60 [-0.01968761 -0.06825578  0.00027605]
