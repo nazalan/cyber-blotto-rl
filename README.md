@@ -16,6 +16,7 @@ The repository accompanies research prepared for WEIS 2027. This branch is a sta
 | [Game-theory results](artifact/results/game_theory_results.tar.gz) | Stage and cross-policy analyses |
 | [Reviewer sensitivity results](weis2027/reviewer_results.tar.gz) | Sensitivity experiments and replay audit |
 | [Publication figures and tables](artifact/results/publication_figures_and_tables.zip) | Figures, tables and plotting inputs |
+| [Frozen historical input](weis2027/data/2025_2026.csv) | 21,750 rows covering 725 days, ready for the supplied configurations |
 | [Dataset manifest](artifact/data/2025_2026.manifest.json) | Source provenance and frozen dataset digest |
 
 ## Main findings
@@ -25,6 +26,25 @@ In the held-out test (May–December 2026), at equal defensive budgets, hiding E
 ![Validation and held-out cost contrasts by uninformed defensive budget](artifact/figures/fig02_capacity_contrasts.png)
 
 ## Quick start
+
+### Verify the release without running simulations
+
+Run these checks from the repository root with Python 3 and GNU sha256sum.
+They verify the frozen input, check the archived files and recompute the
+held-out point estimates from the released daily excerpt.
+
+```bash
+echo "8380a32f6469a2b0b40840049250a52ee5385edcb53bcf8b13cfbaf318868aa7  weis2027/data/2025_2026.csv" | sha256sum -c -
+(cd artifact && sha256sum -c SHA256SUMS)
+python3 artifact/verify_primary.py
+```
+
+The exact historical input is included. The release contains selected results
+and omits the original source caches and complete raw simulation logs.
+See the [artifact guide](ARTIFACT.md#4-setup-and-rerun) for the manifest check,
+historical rerun instructions and runtime limitations.
+
+### Optional synthetic smoke run
 
 From the repository root, using a compatible Python environment:
 
@@ -38,15 +58,6 @@ python -m weis_blotto synthetic --output data/synthetic.csv --days 100
 python -m weis_blotto run --data data/synthetic.csv --config configs/smoke.json --phase test --output results/smoke
 python -m weis_blotto analyze --input results/smoke/daily.csv --output results/smoke/analysis --samples 200
 ```
-
-To independently check the released daily-data excerpt's point estimates, from the repository root:
-
-```bash
-python artifact/verify_primary.py
-(cd artifact && sha256sum -c SHA256SUMS)
-```
-
-**Reproducibility status:** the exact frozen input CSV and complete raw simulation outputs are not yet included. The source code, configurations, frozen input manifest and selected outputs are available. See the [artifact guide](ARTIFACT.md) before attempting a historical rerun.
 
 ## Citation
 

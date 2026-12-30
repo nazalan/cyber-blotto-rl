@@ -42,6 +42,7 @@ All paths in this table are relative to the repository root.
 | `artifact/results/primary_daily.csv.gz` | Derived excerpt of the core daily audit: three model conditions, 20 seeds × 240 days each, 14,400 rows; selected columns only |
 | `artifact/results/capacity_contrasts.csv` | Validation and test capacity contrasts (selected budgets) |
 | `artifact/results/core_audit_summary.txt` | Recorded independent consistency check of the original core audit, including post hoc block-length sensitivities |
+| `weis2027/data/2025_2026.csv` | Frozen historical input, 725 days × 30 fields (21,750 rows) |
 | `artifact/data/2025_2026.manifest.json` | Frozen data manifest |
 
 The excerpt is not a complete raw simulation log. The included verification script checks the released point estimates and cost identity, but does not recreate the full bootstrap inference or retrain agents. The published intervals are recorded in the supplied summaries.
@@ -62,22 +63,39 @@ The [research source README](weis2027/README.md) contains detailed development c
 
 The recorded held-out core run used Python 3.12.3, NumPy 2.5.5, pandas 2.3.3, SciPy 1.18.1 and PyTorch 2.16.0+cu132 (see the archived run manifest). Its original source commit was `b2aab403fff780dba7dc41ed545f3ba6bfad0833`. GPU/runtime and dependency differences can affect exact runs.
 
-### Frozen historical input (not yet bundled)
+### Verify the frozen historical input
 
-The original `weis2027/data/2025_2026.csv` is required for a faithful rerun. Its manifest is included. Expected SHA-256:
+The [original CSV](weis2027/data/2025_2026.csv) is already in the location used
+by the experiment commands. From the repository root, compare its bytes
+with the top-level `sha256` in the [manifest](artifact/data/2025_2026.manifest.json).
+This check uses only the Python standard library and runs offline.
 
-`8380a32f6469a2b0b40840049250a52ee5385edcb53bcf8b13cfbaf318868aa7`
+```bash
+python3 - <<'PYTHON'
+import hashlib
+import json
+from pathlib import Path
 
-After obtaining the input, place it in `weis2027/data/`, copy the included manifest alongside it and check the digest:
+path = Path("weis2027/data/2025_2026.csv")
+manifest = json.loads(Path("artifact/data/2025_2026.manifest.json").read_text())
+actual = hashlib.sha256(path.read_bytes()).hexdigest()
+if actual != manifest["sha256"]:
+    raise SystemExit(f"SHA-256 mismatch for {path}: {actual}")
+print(f"{path} OK ({actual})")
+PYTHON
+```
+
+Expected SHA-256 is `8380a32f6469a2b0b40840049250a52ee5385edcb53bcf8b13cfbaf318868aa7`.
+If verification fails, restore the CSV from the cited commit before proceeding.
+After verification, activate the environment described in the root README
+and place a copy of the manifest alongside the input for the following commands.
 
 ```bash
 cd weis2027
-mkdir -p data
 cp ../artifact/data/2025_2026.manifest.json data/
-sha256sum data/2025_2026.csv
 ```
 
-If the digest does not match, do not treat the run as a replay of the original frozen experiment.
+### Optional rebuild from external sources
 
 The preparation pipeline can create a **new** historical dataset from available sources:
 
@@ -117,7 +135,7 @@ The reviewer suite requires the completed cross-policy run's raw daily outputs f
 - Restricted policy-game equilibria do not establish equilibria over the full dynamic allocation space. Stage-game double-oracle certificates and conditional replay gaps have different scope. The double-oracle stage audit certified 196 of 210 instances at tolerance; the remaining 14 have intervals rather than a convergence claim.
 - The full-policy replay audit evaluates conditional counterfactuals under specified privileged information, not unrestricted equilibrium of the complete dynamic game.
 - Changes in risk inputs, modeling assumptions or deployment constraints can change the relative rankings.
-- The exact input CSV, raw source snapshots and complete raw runs are not in this release; therefore independent full historical reproduction remains incomplete.
+- The bundled CSV fixes the historical input for reruns. Without the original source snapshots and complete raw runs, reviewers cannot independently reconstruct every preprocessing step or check every simulated trajectory against the original logs.
 
 ## 6. Citation and rights
 
